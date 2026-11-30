@@ -9,7 +9,7 @@ using System;
 /// <summary>
 /// The exception that is thrown when the requested work does not have a poster.
 /// </summary>
-public class MissingPosterException : Exception
+public class MissingPosterException : DownloaderException
 {
     public MissingPosterException()
     {
