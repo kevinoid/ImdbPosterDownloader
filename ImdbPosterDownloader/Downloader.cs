@@ -137,6 +137,49 @@ public class Downloader(BrowsingContext context)
         return !noscriptResult.Nodes.IsEmpty;
     }
 
+    /// <summary>
+    /// Wait for the user to solve a CAPTCHA, if the given browsing context is
+    /// displaying one.
+    /// </summary>
+    /// <param name="context">Browsing context to check.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns><c>true</c> if <paramref name="context"/> was on a page with a
+    /// CAPTCHA, otherwise <c>false</c>.</returns>
+    private static async Task<bool> WaitOnCaptchaAsync(
+        BrowsingContext context,
+        CancellationToken cancellationToken)
+    {
+        var captchaLocator = new CssLocator("#captcha-container");
+        var captchaResult = await context.LocateNodesAsync(
+                captchaLocator,
+                cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        if (captchaResult.Nodes.IsEmpty)
+        {
+            return false;
+        }
+
+        await Console.Error.WriteLineAsync(
+                "Waiting for user to solve CAPTCHA...",
+                cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        // Navigation (reload) occurs when CAPTCHA is solved.
+        // Return once navigation has committed.
+        var navCommitStream =
+            await context.NavigationCommitted.StreamAsync(cancellationToken)
+                .ConfigureAwait(false);
+        await using var navCommitStreamConf =
+            navCommitStream.ConfigureAwait(false);
+
+        await navCommitStream.ReadAllAsync(cancellationToken)
+            .FirstAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return true;
+    }
+
     private async IAsyncEnumerable<ImdbPoster> DownloadEpisodesAsyncCore(
         Uri episodesUrl,
         [EnumeratorCancellation] CancellationToken cancellationToken)
@@ -156,6 +199,7 @@ public class Downloader(BrowsingContext context)
                 cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
+        bool firstLoad = true;
         while (true)
         {
             // Note: Wait for load event to reduce page movement from ad loading.
@@ -170,6 +214,48 @@ public class Downloader(BrowsingContext context)
                 throw new DownloaderException(
                     "Error waiting for load event on episode page",
                     ex);
+            }
+
+            if (firstLoad)
+            {
+                firstLoad = false;
+
+                // CAPTCHA causes a second page load
+                try
+                {
+                    await loadStream
+                        .ReadWithTimeoutAsync(TimeSpan.FromSeconds(1), cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    if (ex is not TimeoutException)
+                    {
+                        throw new DownloaderException(
+                            "Error waiting for CAPTCHA load event on episode page",
+                            ex);
+                    }
+                }
+
+                var hadCaptcha = await WaitOnCaptchaAsync(this.context, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (hadCaptcha)
+                {
+                    // Wait for load after post-CAPTCHA navigation
+                    try
+                    {
+                        await loadStream
+                            .ReadWithTimeoutAsync(LoadTimeout, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new DownloaderException(
+                            "Error waiting for load event after CAPTCHA on episode page",
+                            ex);
+                    }
+                }
             }
 
             var posters = this.DownloadSeasonAsync(contextCreatedStream, cancellationToken)
@@ -327,6 +413,26 @@ public class Downloader(BrowsingContext context)
                 {
                     throw new DownloaderException(
                         "Error waiting for DOMContentLoaded after challenge in episode tab",
+                        ex);
+                }
+            }
+
+            var hadCaptcha = await WaitOnCaptchaAsync(episodeContext, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (hadCaptcha)
+            {
+                // Wait for load after post-CAPTCHA navigation
+                try
+                {
+                    await episodeDomLoadStream
+                        .ReadWithTimeoutAsync(LoadTimeout, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    throw new DownloaderException(
+                        "Error waiting for DOMContentLoaded after CAPTCHA in episode tab",
                         ex);
                 }
             }
