@@ -145,33 +145,46 @@ public class Downloader(BrowsingContext context)
                 .ConfigureAwait(false);
         await using var contextCreatedStreamConf =
             contextCreatedStream.ConfigureAwait(false);
-        var contextCreatedEnum = contextCreatedStream.ReadAllAsync(cancellationToken)
-            .WithTimeout(ContextCreatedTimeout)
-            .GetAsyncEnumerator(cancellationToken);
-        await using var contextCreatedEnumConf = contextCreatedEnum.ConfigureAwait(false);
 
         var loadStream = await this.biDi.BrowsingContext.Load.StreamAsync(cancellationToken)
             .ConfigureAwait(false);
         await using var loadStreamConf = loadStream.ConfigureAwait(false);
-        var loadEnum = loadStream.ReadAllAsync(cancellationToken).WithTimeout(LoadTimeout)
-            .GetAsyncEnumerator(cancellationToken);
-        await using var loadEnumConf = loadEnum.ConfigureAwait(false);
 
         await this.context.NavigateAsync(
                 episodesUrl.ToString(),
                 cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        var gotChannel = await contextCreatedEnum.MoveNextAsync().ConfigureAwait(false);
-        Debug.Assert(gotChannel, "A new tab was opened");
+        try
+        {
+            await contextCreatedStream
+                .ReadWithTimeoutAsync(ContextCreatedTimeout, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                "Error waiting for episode tab to be created",
+                ex);
+        }
 
         while (true)
         {
             // Note: Wait for load event to reduce page movement from ad loading.
-            var gotLoad = await loadEnum.MoveNextAsync().ConfigureAwait(false);
-            Debug.Assert(gotLoad, "Page load occurred");
+            try
+            {
+                await loadStream
+                    .ReadWithTimeoutAsync(LoadTimeout, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                throw new DownloaderException(
+                    "Error waiting for load event on episode page",
+                    ex);
+            }
 
-            var posters = this.DownloadSeasonAsync(contextCreatedEnum, cancellationToken)
+            var posters = this.DownloadSeasonAsync(contextCreatedStream, cancellationToken)
                 .ConfigureAwait(false);
             await foreach (var poster in posters)
             {
@@ -197,7 +210,7 @@ public class Downloader(BrowsingContext context)
     }
 
     private async IAsyncEnumerable<ImdbPoster> DownloadSeasonAsync(
-        IAsyncEnumerator<ContextCreatedEventArgs> contextCreatedEnum,
+        IEventStream<ContextCreatedEventArgs> contextCreatedStream,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         // FIXME: Wait for episodes to load, ads to load and page to settle.
@@ -232,7 +245,7 @@ public class Downloader(BrowsingContext context)
                     poster = await this.DownloadEpisodeAsync(
                             episodeLink,
                             episodeTitle,
-                            contextCreatedEnum,
+                            contextCreatedStream,
                             cancellationToken)
                         .ConfigureAwait(false);
                 }
@@ -253,7 +266,7 @@ public class Downloader(BrowsingContext context)
     private async Task<ImdbPoster> DownloadEpisodeAsync(
         NodeRemoteValue episodeLink,
         string episodeTitle,
-        IAsyncEnumerator<ContextCreatedEventArgs> contextCreatedEnum,
+        IEventStream<ContextCreatedEventArgs> contextCreatedStream,
         CancellationToken cancellationToken)
     {
         // Scroll the link into view, then click it.
@@ -264,11 +277,13 @@ public class Downloader(BrowsingContext context)
         // Note: Button 1 (middle) to open in new window
         await this.context.ClickAsync(episodeLink, 1, cancellationToken).ConfigureAwait(false);
 
-        var gotEpisodeContext = await contextCreatedEnum
-            .MoveNextUntilAsync(context => context.Parent == null)
+        var episodeContextArgs = await contextCreatedStream
+            .ReadFirstWithTimeoutAsync(
+                context => context.Parent == null,
+                ContextCreatedTimeout,
+                cancellationToken: cancellationToken)
             .ConfigureAwait(false);
-        Debug.Assert(gotEpisodeContext, "A new tab was opened for the episode");
-        var episodeContext = contextCreatedEnum.Current.Context;
+        var episodeContext = episodeContextArgs.Context;
 
         // Don't expect challenge, since completed by episodes page.
         return await this.DownloadTitleAsyncCore(
@@ -290,16 +305,22 @@ public class Downloader(BrowsingContext context)
                 .ConfigureAwait(false);
         await using var episodeDomLoadStreamConf =
             episodeDomLoadStream.ConfigureAwait(false);
-        var episodeDomLoadEnum = episodeDomLoadStream.ReadAllAsync(cancellationToken)
-            .WithTimeout(LoadTimeout)
-            .GetAsyncEnumerator(cancellationToken);
-        await using var episodeDomLoadEnumConf = episodeDomLoadEnum.ConfigureAwait(false);
 
         await episodeContext.ActivateAsync(cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        var gotEpisodeDomLoad = await episodeDomLoadEnum.MoveNextAsync().ConfigureAwait(false);
-        Debug.Assert(gotEpisodeDomLoad, "DOMContentLoaded occurred in episode tab");
+        try
+        {
+            await episodeDomLoadStream
+                .ReadWithTimeoutAsync(LoadTimeout, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            throw new DownloaderException(
+                "Error waiting for DOMContentLoaded in episode tab",
+                ex);
+        }
 
         if (checkChallenge)
         {
@@ -308,8 +329,18 @@ public class Downloader(BrowsingContext context)
             if (isChallengePage)
             {
                 // Wait for the challenge to complete, navigate, and the destination page to load
-                var gotRealLoad = await episodeDomLoadEnum.MoveNextAsync().ConfigureAwait(false);
-                Debug.Assert(gotRealLoad, "DOMContentLoaded after challenge in episode tab");
+                try
+                {
+                    await episodeDomLoadStream
+                        .ReadWithTimeoutAsync(LoadTimeout, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    throw new DownloaderException(
+                        "Error waiting for DOMContentLoaded after challenge in episode tab",
+                        ex);
+                }
             }
         }
 
@@ -351,7 +382,7 @@ public class Downloader(BrowsingContext context)
                 episodeContext,
                 posterLink,
                 episodeTitle,
-                episodeDomLoadEnum,
+                episodeDomLoadStream,
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -369,7 +400,7 @@ public class Downloader(BrowsingContext context)
         BrowsingContext episodeContext,
         NodeRemoteValue posterLink,
         string episodeTitle,
-        IAsyncEnumerator<DomContentLoadedEventArgs> episodeDomLoadEnum,
+        IEventStream<DomContentLoadedEventArgs> episodeDomLoadStream,
         CancellationToken cancellationToken)
     {
         var responseCompletedStream =
@@ -391,8 +422,18 @@ public class Downloader(BrowsingContext context)
         await episodeContext.ClickAsync(posterLink, 0, cancellationToken)
             .ConfigureAwait(false);
 
-        var gotPosterDomLoad = await episodeDomLoadEnum.MoveNextAsync().ConfigureAwait(false);
-        Debug.Assert(gotPosterDomLoad, "DOMContentLoaded occurred in episode tab");
+        try
+        {
+            await episodeDomLoadStream
+                .ReadWithTimeoutAsync(LoadTimeout, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            throw new DownloaderException(
+                "Error waiting for DOMContentLoaded in episode tab",
+                ex);
+        }
 
         var mediaImgs = await episodeContext.LocateNodesAsync(
                 new CssLocator(".media-viewer img:not(.peek)"),
