@@ -407,13 +407,11 @@ public class Downloader(BrowsingContext context)
             })
             .ToHashSet();
 
-        using var linkedSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var imageResComp = await responseCompletedStream.ReadAllAsync(cancellationToken)
-            .FirstAsync(
+        var imageResComp = await responseCompletedStream
+            .ReadFirstWithTimeoutAsync(
                 rc => lightboxImgSourceSet.Contains(rc.Response.Url),
-                linkedSource.Token)
-            .AsTask()
-            .WaitCancelAsync(LoadTimeout, linkedSource)
+                LoadTimeout,
+                cancellationToken)
             .ConfigureAwait(false);
         var bytes = await this.context.BiDi.Network.GetDataAsync(
                 BiDiDataType.Response,
