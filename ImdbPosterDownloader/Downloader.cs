@@ -155,19 +155,6 @@ public class Downloader(BrowsingContext context)
                 cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        try
-        {
-            await contextCreatedStream
-                .ReadWithTimeoutAsync(ContextCreatedTimeout, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            throw new InvalidOperationException(
-                "Error waiting for episode tab to be created",
-                ex);
-        }
-
         while (true)
         {
             // Note: Wait for load event to reduce page movement from ad loading.
