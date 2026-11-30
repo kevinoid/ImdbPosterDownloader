@@ -16,6 +16,7 @@ using System.Xml;
 
 using OpenQA.Selenium.BiDi;
 using OpenQA.Selenium.BiDi.BrowsingContext;
+using OpenQA.Selenium.BiDi.Network;
 using OpenQA.Selenium.BiDi.Script;
 
 using BiDiDataType = OpenQA.Selenium.BiDi.Network.DataType;
@@ -435,17 +436,38 @@ public class Downloader(BrowsingContext context)
             })
             .ToHashSet();
 
-        var imageResComp = await responseCompletedStream
-            .ReadFirstWithTimeoutAsync(
-                rc => lightboxImgSourceSet.Contains(rc.Response.Url),
-                LoadTimeout,
-                cancellationToken)
-            .ConfigureAwait(false);
-        var bytes = await this.context.BiDi.Network.GetDataAsync(
-                BiDiDataType.Response,
-                imageResComp.Request.Request,
-                cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+        ResponseCompletedEventArgs imageResComp;
+        try
+        {
+            imageResComp = await responseCompletedStream
+                .ReadFirstWithTimeoutAsync(
+                    rc => lightboxImgSourceSet.Contains(rc.Response.Url),
+                    LoadTimeout,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            throw new DownloaderException(
+                "Error waiting for lightbox img response",
+                ex);
+        }
+
+        BytesValue bytes;
+        try
+        {
+            bytes = await this.context.BiDi.Network.GetDataAsync(
+                    BiDiDataType.Response,
+                    imageResComp.Request.Request,
+                    cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            throw new DownloaderException(
+                "Error getting data for lightbox img response",
+                ex);
+        }
 
         return new ImdbPoster(episodeTitle, imageResComp.Response, bytes);
     }
